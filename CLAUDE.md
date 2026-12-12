@@ -1,0 +1,73 @@
+# SSIP dev — прототип планирования на Apache Superset 6.1.0
+
+Демо-прототип бюджетного планирования в духе SAP BW-IP: страница «Планирование» внутри Superset,
+данные в отдельном Postgres (DWH). Всё работает в Docker, на хост инструменты не ставятся.
+
+## Запуск
+
+```bash
+# первый раз: секреты не в git — создать из шаблонов и задать свои значения
+cp .env.example .env
+cp docker/.env-local.example.ssip docker/.env-local   # SUPERSET_SECRET_KEY: openssl rand -base64 42
+docker compose up -d          # из ssip_dev/; .env задаёт COMPOSE_FILE, TAG=6.1.0, данные DWH
+```
+
+- Superset: http://localhost:8088 (admin / admin), страница: http://localhost:8088/planning/
+- DWH Postgres: с хоста `localhost:5433`, из контейнеров `dwh:5432`; база/пользователь `dwh`, пароль в `.env`
+- Метаданные Superset — Postgres `superset_db` (не наружу)
+
+## Состав
+
+- `docker-compose-image-tag.yml`, `docker/` — официальные файлы с тега 6.1.0, **не менять**.
+  Свои изменения: `docker-compose-override.yml`, `docker/.env-local`, `docker/requirements-local.txt`
+  (psycopg2 — в lean-образе его нет), `docker/pythonpath_dev/superset_config_docker.py`
+  (`ENABLE_EXTENSIONS`, `LOCAL_EXTENSIONS = ["/app/extensions/planning"]`).
+- `extensions-dev/` — образ инструментов (Node 22.22.0, CLI apache-superset-extensions-cli 0.1.0rc3).
+  `superset-extensions-dev.py` — обёртка `superset-extensions dev`: в CLI баг, на Linux бесконечная
+  пересборка из-за событий чтения inotify; обёртка их отбрасывает.
+- `extensions/planning/` — расширение (создано `superset-extensions init`, publisher `ssip`):
+  - `backend/src/ssip/planning/api.py` — REST API `/extensions/ssip/planning/...`
+  - `backend/src/ssip/planning/page.py` — страница `/planning/` и пункт меню «Планирование»
+    (Flask-AppBuilder view: в 6.1.0 у расширений нет точки для страниц; `views.PAGE_LOCATION`
+    есть только в master). Отдаёт HTML с CSRF-токеном и бандлом `page.js`.
+  - `backend/src/ssip/planning/db.py` — подключение к DWH (`DWH_SQLALCHEMY_URI` из compose)
+  - `frontend/src/page/` — React 17 страница (`PlanningPage.tsx`, `PeriodFilter.tsx`), без UI-библиотек
+  - `frontend/webpack.config.js` — два конфига: стандартный MF remote + отдельный `page.js`
+  - `frontend/src/index.tsx` — MF-вход (обязателен по конвенции), ничего не регистрирует
+- `dwh/init/*.sql` — схема DWH по порядку, монтируется в `docker-entrypoint-initdb.d`
+  (на чистой базе применяется автоматически; на существующей — вручную через psql).
+
+## Разработка
+
+- Фронтенд пересобирается сам (контейнер `ssip_extension_dev`) — достаточно обновить страницу.
+- После правок Python: `docker compose restart superset`.
+- npm-пакеты: `docker compose exec -w /workspace/planning/frontend extension-dev npm install <pkg>`.
+- Проверка API из shell: логин формой `/login/` (csrf_token в HTML), CSRF для POST — из
+  `<meta name="csrf-token">` страницы `/planning/`.
+
+## Схема данных (schema `planning` в DWH)
+
+- `plan` — одна таблица как DSO: аналитики (period, department, cost_item) + `amount` (дельта) +
+  `comment` + `request_id`, `changed_by`, `changed_at`. Только добавление записей.
+  Значение ячейки = `SUM(amount)`, комментарий = комментарий последней записи.
+- `plan_landing` — новые значения из «Сохранить»; дельта «новое − текущее» считается одним SQL
+  (`INSERT ... SELECT`), затем строки запроса удаляются. Сохранения сериализуются advisory lock.
+- `plan_period_status` — журнал статусов периодов (только добавление);
+  текущий статус — view `plan_period_status_current` (последняя строка по changed_at, id).
+  Статусы: draft «В работе» → approved «Согласовано» → closed «Закрыто» (из approved можно
+  вернуть в draft; closed — финальный, снять только в БД).
+- `fact` — факт (одна строка на ячейку); `plan_fact` — view план/факт/отклонение.
+- `plan_period` — view периодов для фильтра: периоды плана + периоды факта + 1 год.
+
+## Функции страницы
+
+Фильтр периодов (чекбоксы, по умолчанию 01.2027), колонки: факт прошлого года, сумма (ввод),
+статус (бейдж), комментарий. Кнопки: Сохранить, Отменить, Копировать факт прошлого года
+(подставляет значения в ячейки, в БД — только по «Сохранить») | Согласовать, Вернуть в работу, Закрыть.
+Права (Superset roles): `can read / write / approve / close on SsipPlanning`.
+
+## Важно
+
+- Миграции существующей БД — только неразрушающие; перед `DROP` сохранить данные и проверить скрипт.
+- `csrf_exempt = False` в API обязателен: Flask-AppBuilder по умолчанию снимает CSRF с API.
+- Прототип: не продакшн (docker compose Superset не production-ready).

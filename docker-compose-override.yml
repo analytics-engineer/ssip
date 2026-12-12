@@ -1,0 +1,67 @@
+# Local overrides for docker-compose-image-tag.yml (see docker/README.md -> Docker Compose Overrides)
+# - use the image straight from Docker Hub (apache/superset:6.1.0)
+# - drop the ./superset-core bind mount: no source checkout here, the image already has /app/superset-core
+# - add a separate Postgres for DWH
+
+services:
+  superset:
+    image: apache/superset:${TAG}
+    environment:
+      DWH_SQLALCHEMY_URI: postgresql+psycopg2://${DWH_USER}:${DWH_PASSWORD}@dwh:5432/${DWH_DB}
+    volumes: !override
+      - ./docker:/app/docker
+      - superset_home:/app/superset_home
+      - ./extensions:/app/extensions:ro
+  superset-init:
+    image: apache/superset:${TAG}
+    volumes: !override
+      - ./docker:/app/docker
+      - superset_home:/app/superset_home
+      - ./extensions:/app/extensions:ro
+  superset-worker:
+    image: apache/superset:${TAG}
+    volumes: !override
+      - ./docker:/app/docker
+      - superset_home:/app/superset_home
+      - ./extensions:/app/extensions:ro
+  superset-worker-beat:
+    image: apache/superset:${TAG}
+    volumes: !override
+      - ./docker:/app/docker
+      - superset_home:/app/superset_home
+      - ./extensions:/app/extensions:ro
+
+  dwh:
+    image: postgres:17
+    container_name: ssip_dwh
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DWH_DB}
+      POSTGRES_USER: ${DWH_USER}
+      POSTGRES_PASSWORD: ${DWH_PASSWORD}
+    ports:
+      - "${DWH_PORT:-5433}:5432"
+    volumes:
+      - dwh_data:/var/lib/postgresql/data
+      - ./dwh/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Extension development (tools run only in Docker) ---
+  # superset-extensions dev: watches frontend/ and backend/, rebuilds dist/ that Superset serves via LOCAL_EXTENSIONS
+  # (run through a wrapper that skips read-only inotify events, see extensions-dev/superset-extensions-dev.py)
+  extension-dev:
+    build: ./extensions-dev
+    image: ssip-extensions-dev:6.1.0
+    container_name: ssip_extension_dev
+    working_dir: /workspace/planning
+    command: ["python3", "/opt/superset-extensions-dev.py"]
+    volumes:
+      - ./extensions:/workspace
+    restart: unless-stopped
+
+volumes:
+  dwh_data:

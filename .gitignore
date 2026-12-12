@@ -1,0 +1,18 @@
+# Secrets (templates: .env.example, docker/.env-local.example.ssip)
+.env
+docker/.env-local
+
+# Local Python env
+.venv/
+
+# Build outputs and dependencies
+node_modules/
+dist/
+*.supx
+__pycache__/
+*.py[cod]
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
