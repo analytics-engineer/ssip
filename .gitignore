@@ -5,6 +5,9 @@ docker/.env-local
 # Local Python env
 .venv/
 
+# Local DB dumps
+backups/
+
 # Build outputs and dependencies
 node_modules/
 dist/
