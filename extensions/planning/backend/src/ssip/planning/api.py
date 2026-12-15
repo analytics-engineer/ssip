@@ -12,7 +12,9 @@ and category there are two independent settings:
   the plan approved), like an ad hoc task in SAC. Closing does not change the status.
 Input into a category is allowed when its period is open and the category is in work; an
 adjustment only while the period's plan is approved, so at most one category is in input.
-The cell comment is shared by the categories: the comment of the cell's latest record.
+The cell comment ("Примечание" on the page) is shared by the categories: the comment of the
+cell's latest record. Separately, comments as in SAC (planning.plan_comment): threads on a
+value of a category or on a whole row, only additions, saved at once.
 """
 import math
 import uuid
@@ -22,6 +24,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from flask import g, request, Response
 from flask_appbuilder.api import expose, permission_name, protect, safe
+from superset import security_manager as sm
 from superset_core.rest_api.api import RestApi
 from superset_core.rest_api.decorators import api
 
@@ -396,6 +399,115 @@ class PlanningAPI(RestApi):
             ]
         return self.response(200, result=cells)
 
+    @expose("/comments", methods=("GET",))
+    @protect()
+    @safe
+    @permission_name("read")
+    def get_comments(self) -> Response:
+        """Comments on cells and rows, oldest first
+        ---
+        get:
+          description: >-
+            Optional repeatable query parameter period=YYYY-MM-DD limits the comments to
+            these periods (none = all periods). category is 'plan' / 'adjustment' for a
+            comment on a value, null for a comment on the whole row.
+          responses:
+            200:
+              description: Comments
+            400:
+              $ref: '#/components/responses/400'
+            401:
+              $ref: '#/components/responses/401'
+        """
+        try:
+            periods = sorted({date.fromisoformat(p) for p in request.args.getlist("period") if p})
+        except ValueError:
+            return self.response_400(
+                message=f"Некорректный период: {request.args.getlist('period')}"
+            )
+        with get_engine().connect() as conn:
+            comments = [_comment(r) for r in conn.execute(SELECT_COMMENTS, {"periods": periods})]
+        return self.response(200, result=comments)
+
+    @expose("/comments", methods=("POST",))
+    @protect()
+    @safe
+    @permission_name("read")  # plus "write" or "approve", checked below
+    def add_comment(self) -> Response:
+        """Add a comment on a cell value or a row; saved at once, without "Сохранить"
+        ---
+        post:
+          description: >-
+            Body: {"period": "2027-01-01", "department": "...", "cost_item": "...",
+            "category": "plan" | "adjustment" | null, "text": "..."}. A comment on a value
+            is allowed while its category is in work or submitted for approval; a comment
+            on a row (category null) always. Needs "can write" (planner) or
+            "can approve" (approver) on SsipPlanning. Author, time and value (saved
+            value of the category, for a comment on a value) are set by the server.
+            Returns the added comment.
+          responses:
+            200:
+              description: Added comment
+            400:
+              $ref: '#/components/responses/400'
+            401:
+              $ref: '#/components/responses/401'
+        """
+        if not any(sm.can_access(p, PERMISSION_VIEW) for p in ("can_write", "can_approve")):
+            return self.response_403()
+        body = request.get_json(silent=True) or {}
+        try:
+            period = date.fromisoformat(body.get("period"))
+        except (TypeError, ValueError):
+            return self.response_400(message=f"Некорректный период: {body.get('period')}")
+        department, cost_item = body.get("department"), body.get("cost_item")
+        category, text = body.get("category"), body.get("text")
+        if not all(isinstance(v, str) and v.strip() for v in (department, cost_item)):
+            return self.response_400(message="Не указаны подразделение и статья")
+        if category is not None and category not in CATEGORIES:
+            return self.response_400(message=f"Некорректная категория: {category}")
+        text = text.strip() if isinstance(text, str) else ""
+        if not text or len(text) > MAX_COMMENT:
+            return self.response_400(
+                message=f"Комментарий должен быть от 1 до {MAX_COMMENT} символов"
+            )
+        params = {
+            "period": period,
+            "department": department,
+            "cost_item": cost_item,
+            "category": category,
+            "text": text,
+            "created_by": _username(),
+        }
+        with get_engine().begin() as conn:
+            if category is not None:
+                status = conn.execute(SELECT_CATEGORY_STATUS, params).scalar_one()
+                if status not in COMMENT_STATUSES:
+                    return self.response_400(
+                        message="Комментарий к значению можно добавить, только когда "
+                        f"{CATEGORY_LABEL[category]} в работе или на согласовании"
+                    )
+            row = conn.execute(INSERT_COMMENT, params).one()
+        return self.response(200, result=_comment(row))
+
+
+# Statuses of a category in which comments on its values can be added
+COMMENT_STATUSES = ("draft", "submitted")
+
+
+def _comment(r) -> dict:
+    return {
+        "id": r.id,
+        "period": r.period.isoformat(),
+        "department": r.department,
+        "cost_item": r.cost_item,
+        "category": r.category,
+        "text": r.text,
+        "value": None if r.value is None else float(r.value),
+        "created_by": r.created_by,
+        "created_at": r.created_at.isoformat(),
+    }
+
 
 # action -> (statuses the category may have, new status).
 # 'not_started' -> 'draft' is the manual start of the adjustment (see INSERT_STATUS).
@@ -555,6 +667,44 @@ SELECT_FACT_LAST_YEAR = sa.text(
     FROM unnest(CAST(:periods AS date[])) AS t (period)
     JOIN planning.fact f ON f.period = (t.period - INTERVAL '1 year')::date
     ORDER BY t.period, f.department, f.cost_item
+    """
+)
+
+COMMENT_COLUMNS = (
+    "id, period, department, cost_item, category, text, value, created_by, created_at"
+)
+
+SELECT_COMMENTS = sa.text(
+    f"""
+    SELECT {COMMENT_COLUMNS}
+    FROM planning.plan_comment
+    WHERE cardinality(CAST(:periods AS date[])) = 0 OR period = ANY(CAST(:periods AS date[]))
+    ORDER BY id
+    """
+)
+
+# value: saved value of the commented category (NULL for a comment on a row)
+INSERT_COMMENT = sa.text(
+    f"""
+    INSERT INTO planning.plan_comment
+        (period, department, cost_item, category, text, value, created_by)
+    SELECT :period, :department, :cost_item, :category, :text,
+           CASE WHEN :category IS NOT NULL THEN (
+               SELECT COALESCE(SUM(p.amount), 0)
+               FROM planning.plan p
+               WHERE p.period = :period AND p.department = :department
+                 AND p.cost_item = :cost_item AND p.category = :category
+           ) END,
+           :created_by
+    RETURNING {COMMENT_COLUMNS}
+    """
+)
+
+# Current status of one category of a period (derived when the journal has no rows)
+SELECT_CATEGORY_STATUS = sa.text(
+    f"""
+    SELECT CASE :category WHEN 'plan' THEN s.plan_status ELSE s.adjustment_status END
+    FROM ({STATUSES.format(periods="(VALUES (CAST(:period AS date)))")}) s
     """
 )
 

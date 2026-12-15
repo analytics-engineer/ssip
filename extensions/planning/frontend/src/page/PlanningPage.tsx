@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import PeriodFilter from "./PeriodFilter";
+import CommentCell, { CellComment } from "./CommentCell";
 
 /**
  * Approval status: not_started ("Не начато") -> draft ("В работе") -> submitted ("На согласовании")
@@ -76,6 +77,10 @@ const openCategory = (r: PeriodInfo): Category | null => {
   return planDone(r.status) && r.adjustment_open && r.adjustment_status === "draft" ? "adjustment" : null;
 };
 
+/** Comments can be added to a value cell while its category is in work or submitted for approval */
+const canCommentCell = (r: PlanRow, category: Category) =>
+  r[STATUS_FIELD[category]] === "draft" || r[STATUS_FIELD[category]] === "submitted";
+
 /** Comment as stored: trimmed, empty = null */
 const normalizeComment = (text: string): string | null => text.trim() || null;
 
@@ -101,12 +106,45 @@ const REOPEN_URL = "/extensions/ssip/planning/reopen";
 const OPEN_URL = "/extensions/ssip/planning/open";
 const CLOSE_URL = "/extensions/ssip/planning/close";
 const FACT_LAST_YEAR_URL = "/extensions/ssip/planning/fact-last-year";
+const COMMENTS_URL = "/extensions/ssip/planning/comments";
+
+/** Comment as the API returns it; category null = comment on the whole row */
+type ApiComment = Pick<PlanRow, "period" | "department" | "cost_item"> & {
+  category: Category | null;
+  text: string;
+  /** Saved value of the category when the comment was added; null for a row */
+  value: number | null;
+  created_by: string;
+  created_at: string;
+};
+
+/** Key of a comment thread: cell key + "|plan", "|adjustment" (value) or "|row" (whole row) */
+const commentKeyOf = (c: Pick<ApiComment, "period" | "department" | "cost_item" | "category">) =>
+  `${keyOf(c)}|${c.category ?? "row"}`;
 
 const money = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const toCellComment = (c: ApiComment): CellComment => ({
+  author: c.created_by,
+  at: new Date(c.created_at),
+  text: c.text,
+  value: c.value === null ? null : money.format(c.value),
+});
 const month = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
 
 // CSRF token rendered into the page by the backend (required by Superset for POST)
 const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
+
+// Permissions of the user on SsipPlanning, rendered by the backend: buttons of the others are
+// hidden (the API checks them anyway). write - input and submit, approve - approve / reject /
+// back to work, close - open / close periods; comments - write or approve
+const permissions = new Set(
+  (document.querySelector<HTMLMetaElement>('meta[name="permissions"]')?.content ?? "").split(" "),
+);
+const canWrite = permissions.has("write");
+const canApprove = permissions.has("approve");
+const canClose = permissions.has("close");
+const canComment = canWrite || canApprove;
 
 /** "1 200 000,50" -> 1200000.5; null if not a number */
 const parseAmount = (text: string): number | null => {
@@ -184,6 +222,58 @@ const PlanningPage: React.FC = () => {
   // Text typed into amount / comment cells, by category and cell key (only cells the user touched)
   const [edits, setEdits] = useState<Record<Category, Record<string, string>>>({ plan: {}, adjustment: {} });
   const [commentEdits, setCommentEdits] = useState<Record<string, string>>({});
+  // Comments as in SAC (planning.plan_comment), by thread key (see commentKeyOf); a new comment is
+  // saved at once, without "Сохранить"
+  const [cellComments, setCellComments] = useState<Record<string, CellComment[]>>({});
+  /** Saves a comment; true when saved (the popover then clears its input) */
+  const addCellComment = async (r: PlanRow, category: Category | null, text: string): Promise<boolean> => {
+    setError("");
+    try {
+      const res = await fetch(COMMENTS_URL, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+        body: JSON.stringify({ period: r.period, department: r.department, cost_item: r.cost_item, category, text }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || `Сервер ответил ${res.status}`);
+      const added: ApiComment = data.result;
+      const key = commentKeyOf(added);
+      setCellComments(prev => ({ ...prev, [key]: [...(prev[key] ?? []), toCellComment(added)] }));
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  };
+  // Selected comment cell (the toolbar button "Комментарий" acts on it) and the cell whose popover is open
+  const [selectedComment, setSelectedComment] = useState<string | null>(null);
+  const [openComment, setOpenComment] = useState<string | null>(null);
+  /** Props of a comment cell: a value of a category of the row, or the whole row (category null) */
+  const commentProps = (r: PlanRow, category: Category | null, canAdd: boolean) => {
+    const commentKey = commentKeyOf({ ...r, category });
+    return {
+      comments: cellComments[commentKey] ?? [],
+      onAdd: (text: string) => addCellComment(r, category, text),
+      canAdd,
+      onSelect: () => setSelectedComment(commentKey),
+      open: openComment === commentKey,
+      setOpen: (open: boolean) => setOpenComment(prev => (open ? commentKey : prev === commentKey ? null : prev)),
+    };
+  };
+  /**
+   * The toolbar button opens the popover of the selected cell when a comment can be added there
+   * (by the current status) or it already has comments to read
+   */
+  const canOpenSelectedComment = (() => {
+    if (!selectedComment) return false;
+    if (cellComments[selectedComment]?.length) return true;
+    if (!canComment) return false;
+    const suffix = selectedComment.slice(selectedComment.lastIndexOf("|") + 1);
+    if (suffix === "row") return true;
+    const row = rows.find(r => `${keyOf(r)}|${suffix}` === selectedComment);
+    return row !== undefined && canCommentCell(row, suffix as Category);
+  })();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -221,8 +311,21 @@ const PlanningPage: React.FC = () => {
     const query = new URLSearchParams(selectedPeriods.map(p => ["period", p])).toString();
     setLoading(true);
     setError("");
-    getJson(query ? `${API_URL}?${query}` : API_URL)
-      .then(setRows)
+    setSelectedComment(null);
+    setOpenComment(null);
+    Promise.all([
+      getJson(query ? `${API_URL}?${query}` : API_URL),
+      getJson(query ? `${COMMENTS_URL}?${query}` : COMMENTS_URL),
+    ])
+      .then(([loadedRows, comments]: [PlanRow[], ApiComment[]]) => {
+        const threads: Record<string, CellComment[]> = {};
+        for (const c of comments) {
+          const key = commentKeyOf(c);
+          threads[key] = [...(threads[key] ?? []), toCellComment(c)];
+        }
+        setRows(loadedRows);
+        setCellComments(threads);
+      })
       .catch(err => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setLoading(false));
   }, [periodsKey, reloadTick]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -455,7 +558,14 @@ const PlanningPage: React.FC = () => {
         for (const c of cells) plan[keyOf(c)] = money.format(c.amount);
         return { ...prev, plan };
       });
-      setMessage(`Подставлен факт прошлого года в ячеек: ${cells.length}. Проверьте и нажмите «Сохранить»`);
+      // Copying is allowed only without edits, so the saved plan is the current value of a cell
+      const savedPlan = new Map(rows.map(r => [keyOf(r), r.plan]));
+      const differs = cells.some(c => c.amount !== (savedPlan.get(keyOf(c)) ?? 0));
+      setMessage(
+        differs
+          ? `Подставлен факт прошлого года в ячеек: ${cells.length}. Проверьте и нажмите «Сохранить»`
+          : "Значения совпадают с сохранённым планом, сохранять нечего",
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -509,7 +619,8 @@ const PlanningPage: React.FC = () => {
   /** Data row of a cell (leaf under its department node) */
   const dataRow = (r: PlanRow) => {
     const key = keyOf(r);
-    const open = openCategory(r);
+    // Without "write" the row is read-only
+    const open = canWrite ? openCategory(r) : null;
     const amountCell = (category: Category) => {
       const text = edits[category][key];
       const edited = text !== undefined;
@@ -521,7 +632,10 @@ const PlanningPage: React.FC = () => {
         ...(value === null ? styles.invalid : value !== r[category] ? styles.changed : {}),
       };
       return (
-        <td style={{ ...styles.td, ...styles.num }}>
+        <CommentCell
+          style={{ ...styles.td, ...styles.num }}
+          {...commentProps(r, category, canComment && canCommentCell(r, category))}
+        >
           <input
             style={inputStyle}
             inputMode="decimal"
@@ -532,7 +646,7 @@ const PlanningPage: React.FC = () => {
             tabIndex={isLocked ? -1 : undefined}
             disabled={saving}
           />
-        </td>
+        </CommentCell>
       );
     };
     const commentEdited = key in commentEdits;
@@ -550,7 +664,12 @@ const PlanningPage: React.FC = () => {
       <tr key={key}>
         <td style={styles.td} />
         <td style={styles.td}>{month.format(new Date(r.period))}</td>
-        <td style={styles.td}>{r.cost_item}</td>
+        <CommentCell
+          style={styles.td}
+          {...commentProps(r, null, canComment)}
+        >
+          {r.cost_item}
+        </CommentCell>
         <td style={{ ...styles.td, ...styles.num, color: "#595959" }}>
           {r.fact_last_year === null ? "—" : money.format(r.fact_last_year)}
         </td>
@@ -608,55 +727,84 @@ const PlanningPage: React.FC = () => {
           <>
             <div style={{ ...styles.toolbar, marginBottom: 0 }}>
               <div style={styles.actionBar}>
-                <ToolbarGroup caption="Данные">
-                  <button
-                    type="button"
-                    style={{ ...styles.button, ...styles.primary, ...(canSave ? {} : styles.disabled) }}
-                    disabled={!canSave}
-                    onClick={save}
-                  >
-                    {saving ? "Сохранение…" : "Сохранить"}
-                  </button>
-                  <button
-                    type="button"
-                    style={{ ...styles.button, ...(hasEdits && !saving ? {} : styles.disabled) }}
-                    disabled={!hasEdits || saving}
-                    onClick={cancel}
-                  >
-                    Отменить
-                  </button>
-                  <button
-                    type="button"
-                    title={hasEdits ? "Сначала сохраните или отмените изменения" : undefined}
-                    style={{ ...styles.button, ...(canCopy ? {} : styles.disabled) }}
-                    disabled={!canCopy}
-                    onClick={copyFromFact}
-                  >
-                    Копировать факт прошлого года
-                  </button>
-                </ToolbarGroup>
-                <span style={styles.divider} aria-hidden="true" />
-                <ToolbarGroup caption="Статусы">
-                  <select
-                    style={styles.select}
-                    value={statusCategory}
-                    onChange={e => setStatusCategory(e.target.value as Category)}
-                    disabled={saving}
-                    title="Категория, статус которой меняют кнопки"
-                  >
-                    <option value="plan">{CATEGORY_LABEL.plan}</option>
-                    <option value="adjustment">{CATEGORY_LABEL.adjustment}</option>
-                  </select>
-                  {periodButton("Отправить на согласование", submitPeriods, submit)}
-                  {periodButton("Согласовать", decidePeriods, approve)}
-                  {periodButton("Отклонить", decidePeriods, reject)}
-                  {periodButton("В работу", reopenPeriods, reopen)}
-                </ToolbarGroup>
-                <span style={styles.divider} aria-hidden="true" />
-                <ToolbarGroup caption="Периоды">
-                  {periodButton("Открыть", openPeriods, open)}
-                  {periodButton("Закрыть", closePeriods, close)}
-                </ToolbarGroup>
+                {[
+                  canWrite && (
+                    <ToolbarGroup key="data" caption="Данные">
+                      <button
+                        type="button"
+                        style={{ ...styles.button, ...styles.primary, ...(canSave ? {} : styles.disabled) }}
+                        disabled={!canSave}
+                        onClick={save}
+                      >
+                        {saving ? "Сохранение…" : "Сохранить"}
+                      </button>
+                      <button
+                        type="button"
+                        style={{ ...styles.button, ...(hasEdits && !saving ? {} : styles.disabled) }}
+                        disabled={!hasEdits || saving}
+                        onClick={cancel}
+                      >
+                        Отменить
+                      </button>
+                      <button
+                        type="button"
+                        title={hasEdits ? "Сначала сохраните или отмените изменения" : undefined}
+                        style={{ ...styles.button, ...(canCopy ? {} : styles.disabled) }}
+                        disabled={!canCopy}
+                        onClick={copyFromFact}
+                      >
+                        Копировать факт прошлого года
+                      </button>
+                    </ToolbarGroup>
+                  ),
+                  <ToolbarGroup key="comments" caption="Комментарии">
+                    <button
+                      type="button"
+                      title={
+                        canOpenSelectedComment
+                          ? "Комментарии выбранной ячейки"
+                          : "Выберите ячейку в статусе «В работе» или «На согласовании»"
+                      }
+                      style={{ ...styles.button, ...(canOpenSelectedComment ? {} : styles.disabled) }}
+                      disabled={!canOpenSelectedComment}
+                      onClick={() => setOpenComment(selectedComment)}
+                    >
+                      Комментарий
+                    </button>
+                  </ToolbarGroup>,
+                  (canWrite || canApprove) && (
+                    <ToolbarGroup key="statuses" caption="Статусы">
+                      <select
+                        style={styles.select}
+                        value={statusCategory}
+                        onChange={e => setStatusCategory(e.target.value as Category)}
+                        disabled={saving}
+                        title="Категория, статус которой меняют кнопки"
+                      >
+                        <option value="plan">{CATEGORY_LABEL.plan}</option>
+                        <option value="adjustment">{CATEGORY_LABEL.adjustment}</option>
+                      </select>
+                      {canWrite && periodButton("Отправить на согласование", submitPeriods, submit)}
+                      {canApprove && periodButton("Согласовать", decidePeriods, approve)}
+                      {canApprove && periodButton("Отклонить", decidePeriods, reject)}
+                      {canApprove && periodButton("В работу", reopenPeriods, reopen)}
+                    </ToolbarGroup>
+                  ),
+                  canClose && (
+                    <ToolbarGroup key="periods" caption="Периоды">
+                      {periodButton("Открыть", openPeriods, open)}
+                      {periodButton("Закрыть", closePeriods, close)}
+                    </ToolbarGroup>
+                  ),
+                ]
+                  // Groups the user has rights for, separated by vertical lines
+                  .filter(Boolean)
+                  .map((group, i) => (
+                    <React.Fragment key={i}>
+                      {i > 0 && <span style={styles.divider} aria-hidden="true" />}
+                      {group}
+                    </React.Fragment>
+                  ))}
               </div>
             </div>
             {/* Messages on their own line under the buttons, so long ones do not squeeze them */}
@@ -687,7 +835,7 @@ const PlanningPage: React.FC = () => {
                   <th style={{ ...styles.th, ...styles.num }}>План+корр., ₽</th>
                   <th style={styles.th}>Статус плана</th>
                   <th style={styles.th}>Статус корр.</th>
-                  <th style={styles.th}>Комментарий</th>
+                  <th style={styles.th}>Примечание</th>
                 </tr>
               </thead>
               <tbody>

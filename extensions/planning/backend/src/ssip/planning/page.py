@@ -11,8 +11,12 @@ from flask_wtf.csrf import generate_csrf
 from flask_appbuilder import BaseView, expose
 from flask_appbuilder.security.decorators import has_access
 from markupsafe import escape
+from superset import security_manager
 
 from .api import PERMISSION_VIEW
+
+# Permissions on SsipPlanning besides "read", reported to the page
+ACTION_PERMISSIONS = ("write", "approve", "close")
 
 EXTENSION_ID = "ssip.planning"
 ASSETS_URL = "/api/v1/extensions/ssip/planning"
@@ -25,6 +29,7 @@ HTML = """<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Планирование</title>
   <meta name="csrf-token" content="{csrf}">
+  <meta name="permissions" content="{permissions}">
 </head>
 <body style="margin:0">
   <div id="root"></div>
@@ -54,7 +59,14 @@ class PlanningView(BaseView):
     @has_access
     def index(self) -> Response:
         src = f"{ASSETS_URL}/{PAGE_BUNDLE}?v={_bundle_version()}"
-        html = HTML.format(src=escape(src), csrf=escape(generate_csrf()))
+        # Permissions of the user on SsipPlanning: the page hides the buttons of the others
+        # (the API checks them anyway)
+        permissions = " ".join(
+            p for p in ACTION_PERMISSIONS if security_manager.can_access(f"can_{p}", PERMISSION_VIEW)
+        )
+        html = HTML.format(
+            src=escape(src), csrf=escape(generate_csrf()), permissions=escape(permissions)
+        )
         return Response(html, mimetype="text/html")
 
 
