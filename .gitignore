@@ -1,6 +1,7 @@
 # Secrets (templates: .env.example, docker/.env-local.example.ssip)
 .env
 docker/.env-local
+cj.txt
 
 # Local Python env
 .venv/
