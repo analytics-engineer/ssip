@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import PeriodFilter from "./PeriodFilter";
 import CommentCell, { CellComment } from "./CommentCell";
+import { PageHeader, layoutStyles } from "../shared/layout";
 
 /**
  * Approval status: not_started ("Не начато") -> draft ("В работе") -> submitted ("На согласовании")
@@ -154,14 +155,7 @@ const parseAmount = (text: string): number | null => {
 };
 
 const styles: Record<string, React.CSSProperties> = {
-  // Colors close to SAP Analytics Cloud: dark blue top bar, light grey-blue header band, blue accent
-  page: { fontFamily: "Inter, Helvetica, Arial, sans-serif", color: "#32363A", background: "#F7F7F7", minHeight: "100vh" },
-  header: { display: "flex", alignItems: "center", gap: 24, padding: "0 24px", height: 48, background: "#354A5F", color: "#fff" },
-  back: { color: "#D1E8FF", textDecoration: "none", fontSize: 14 },
-  title: { margin: 0, fontSize: 16, fontWeight: 600 },
-  // Period filter and action bar
-  subheader: { padding: "12px 24px", background: "#EFF4F9", borderBottom: "1px solid #D9E2EA" },
-  main: { padding: 24 },
+  ...layoutStyles,
   toolbar: { display: "flex", alignItems: "center", gap: 12, marginBottom: 16, fontSize: 14 },
   button: {
     padding: "6px 16px", fontSize: 14, borderRadius: 4, border: "1px solid #d9d9d9", background: "#fff", cursor: "pointer",
@@ -698,10 +692,7 @@ const PlanningPage: React.FC = () => {
 
   return (
     <div style={styles.page}>
-      <header style={styles.header}>
-        <a href="/superset/welcome/" style={styles.back}>← Superset</a>
-        <h1 style={styles.title}>Планирование</h1>
-      </header>
+      <PageHeader title="Планирование" />
       <div style={styles.subheader}>
         <div style={styles.toolbar}>
           <span>Период:</span>
@@ -728,36 +719,36 @@ const PlanningPage: React.FC = () => {
             <div style={{ ...styles.toolbar, marginBottom: 0 }}>
               <div style={styles.actionBar}>
                 {[
-                  canWrite && (
-                    <ToolbarGroup key="data" caption="Данные">
-                      <button
-                        type="button"
-                        style={{ ...styles.button, ...styles.primary, ...(canSave ? {} : styles.disabled) }}
-                        disabled={!canSave}
-                        onClick={save}
-                      >
-                        {saving ? "Сохранение…" : "Сохранить"}
-                      </button>
-                      <button
-                        type="button"
-                        style={{ ...styles.button, ...(hasEdits && !saving ? {} : styles.disabled) }}
-                        disabled={!hasEdits || saving}
-                        onClick={cancel}
-                      >
-                        Отменить
-                      </button>
-                      <button
-                        type="button"
-                        title={hasEdits ? "Сначала сохраните или отмените изменения" : undefined}
-                        style={{ ...styles.button, ...(canCopy ? {} : styles.disabled) }}
-                        disabled={!canCopy}
-                        onClick={copyFromFact}
-                      >
-                        Копировать факт прошлого года
-                      </button>
-                    </ToolbarGroup>
-                  ),
-                  <ToolbarGroup key="comments" caption="Комментарии">
+                  <ToolbarGroup key="data" caption="Данные">
+                    {canWrite && (
+                      <>
+                        <button
+                          type="button"
+                          style={{ ...styles.button, ...styles.primary, ...(canSave ? {} : styles.disabled) }}
+                          disabled={!canSave}
+                          onClick={save}
+                        >
+                          {saving ? "Сохранение…" : "Сохранить"}
+                        </button>
+                        <button
+                          type="button"
+                          style={{ ...styles.button, ...(hasEdits && !saving ? {} : styles.disabled) }}
+                          disabled={!hasEdits || saving}
+                          onClick={cancel}
+                        >
+                          Отменить
+                        </button>
+                        <button
+                          type="button"
+                          title={hasEdits ? "Сначала сохраните или отмените изменения" : undefined}
+                          style={{ ...styles.button, ...(canCopy ? {} : styles.disabled) }}
+                          disabled={!canCopy}
+                          onClick={copyFromFact}
+                        >
+                          Копировать факт прошлого года
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       title={

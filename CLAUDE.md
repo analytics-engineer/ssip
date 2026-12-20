@@ -25,16 +25,24 @@ docker compose up -d          # из ssip_dev/; .env задаёт COMPOSE_FILE, 
 - `extensions-dev/` — образ инструментов (Node 22.22.0, CLI apache-superset-extensions-cli 0.1.0rc3).
   `superset-extensions-dev.py` — обёртка `superset-extensions dev`: в CLI баг, на Linux бесконечная
   пересборка из-за событий чтения inotify; обёртка их отбрасывает.
-- `extensions/planning/` — расширение (создано `superset-extensions init`, publisher `ssip`):
-  - `backend/src/ssip/planning/api.py` — REST API `/extensions/ssip/planning/...`
-  - `backend/src/ssip/planning/page.py` — страница `/planning/` и пункт меню «Планирование»
+- `extensions/planning/` — одно расширение (создано `superset-extensions init`, publisher `ssip`),
+  два направления: «Планирование» (`/planning/`) и «Гибкий отчет» (`/flexrep/`, пока заготовка).
+  Бэкенд — `backend/src/ssip/planning/`:
+  - `plan/api.py` — REST API `/extensions/ssip/planning/...`
+  - `plan/page.py` — страница `/planning/` и пункт меню «Планирование»
     (Flask-AppBuilder view: в 6.1.0 у расширений нет точки для страниц; `views.PAGE_LOCATION`
     есть только в master). Отдаёт HTML с CSRF-токеном и бандлом `page.js`.
-  - `backend/src/ssip/planning/db.py` — подключение к DWH (`DWH_SQLALCHEMY_URI` из compose)
-  - `frontend/src/page/` — React 17 страница (`PlanningPage.tsx`, `PeriodFilter.tsx`,
-    `CommentCell.tsx` — ячейка с комментариями), без UI-библиотек
-  - `frontend/webpack.config.js` — два конфига: стандартный MF remote + отдельный `page.js`
-  - `frontend/src/index.tsx` — MF-вход (обязателен по конвенции), ничего не регистрирует
+  - `flexrep/page.py` — страница `/flexrep/` и пункт меню «Гибкий отчет», бандл `flexrep.js`
+  - общее: `entrypoint.py` (регистрация), `bundle.py` (адрес бандла с версией), `roles.py`,
+    `db.py` — подключение к DWH (`DWH_SQLALCHEMY_URI` из compose)
+
+  Фронтенд — `frontend/`, React 17 без UI-библиотек:
+  - `src/planning/` — `PlanningPage.tsx`, `PeriodFilter.tsx`, `CommentCell.tsx` (ячейка с комментариями)
+  - `src/flexrep/` — `FlexReportPage.tsx`
+  - `src/shared/layout.tsx` — общая шапка и стили каркаса страницы
+  - `webpack.config.js` — два конфига: стандартный MF remote + бандлы страниц `page.js`, `flexrep.js`
+    (новую страницу добавить в `entry` и в `clean.keep`)
+  - `src/index.tsx` — MF-вход (обязателен по конвенции), ничего не регистрирует
 - `dwh/init/*.sql` — схема DWH по порядку, монтируется в `docker-entrypoint-initdb.d`
   (на чистой базе применяется автоматически; на существующей — вручную через psql).
 
@@ -42,6 +50,8 @@ docker compose up -d          # из ssip_dev/; .env задаёт COMPOSE_FILE, 
 
 - Фронтенд пересобирается сам (контейнер `ssip_extension_dev`) — достаточно обновить страницу.
 - После правок Python: `docker compose restart superset`.
+- Новый или переименованный пункт меню: один раз `docker compose exec superset superset init`
+  (создаёт право `menu_access`, без него пункт не виден даже admin), затем перезапуск.
 - npm-пакеты: `docker compose exec -w /workspace/planning/frontend extension-dev npm install <pkg>`.
 - Проверка API из shell: логин формой `/login/` (csrf_token в HTML), CSRF для POST — из
   `<meta name="csrf-token">` страницы `/planning/`.
@@ -94,7 +104,7 @@ docker compose up -d          # из ssip_dev/; .env задаёт COMPOSE_FILE, 
 кнопка «Комментарий» открывает окно с лентой (`@логин · время · значение`, текст) и полем ввода; у ячеек
 с комментариями — синий треугольник в углу, клик по нему открывает то же окно.
 Кнопки: Сохранить, Отменить, Копировать факт прошлого года (в план; подставляет значения в ячейки,
-в БД — только по «Сохранить») | Комментарии: Комментарий | Статусы: категория (План / Корректировка), Отправить на
+в БД — только по «Сохранить»), Комментарий (виден и без `write`) | Статусы: категория (План / Корректировка), Отправить на
 согласование, Согласовать, Отклонить, В работу | Периоды: Открыть, Закрыть (для ввода,
 весь период — обе категории).
 Кнопки статусов и периодов активны, только когда в фильтре выбран ровно один период.

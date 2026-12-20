@@ -27,19 +27,20 @@ if [ ! -f .env ]; then
 fi
 
 # 4. Extension: npm packages and the first build, then all containers
-docker compose run --rm -w /workspace/planning/frontend extension-dev npm ci
-docker compose run --rm extension-dev superset-extensions build
+# -T and </dev/null: run reads stdin, with `curl | bash` it eats the script, in a terminal it stops
+docker compose run --rm -T -w /workspace/planning/frontend extension-dev npm ci </dev/null
+docker compose run --rm -T extension-dev superset-extensions build </dev/null
 docker compose up -d
 
 # 5. Only the demo actuals: remove the demo plan loaded by dwh/init
 # over TCP: during dwh/init Postgres listens only on the socket, so this waits for the scripts
-until docker compose exec -T dwh pg_isready -h 127.0.0.1 -U dwh -d dwh >/dev/null 2>&1; do sleep 3; done
+until docker compose exec -T dwh pg_isready -h 127.0.0.1 -U dwh -d dwh </dev/null >/dev/null 2>&1; do sleep 3; done
 if [ "$FIRST_RUN" = yes ]; then
-  docker compose exec -T dwh psql -U dwh -d dwh -c "DELETE FROM planning.plan WHERE changed_by = 'initial_load'"
+  docker compose exec -T dwh psql -U dwh -d dwh -c "DELETE FROM planning.plan WHERE changed_by = 'initial_load'" </dev/null
 fi
 
 # 6. Planning roles
-until docker compose exec -T superset curl -fsS http://localhost:8088/health >/dev/null 2>&1; do sleep 5; done
+until docker compose exec -T superset curl -fsS http://localhost:8088/health </dev/null >/dev/null 2>&1; do sleep 5; done
 docker compose exec -T superset superset shell <<'PY'
 from ssip.planning.roles import sync_roles
 sync_roles()

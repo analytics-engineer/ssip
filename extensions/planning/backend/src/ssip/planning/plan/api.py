@@ -28,7 +28,7 @@ from superset import security_manager as sm
 from superset_core.rest_api.api import RestApi
 from superset_core.rest_api.decorators import api
 
-from .db import get_engine
+from ..db import get_engine
 
 # Shared by the API and the page: users need "can read on SsipPlanning".
 PERMISSION_VIEW = "SsipPlanning"

@@ -11,9 +11,9 @@ Run in the Superset container (idempotent: the roles get exactly these permissio
 """
 from superset import db, security_manager as sm
 
-from .api import PERMISSION_VIEW
+from .plan.api import PERMISSION_VIEW
 
-# Page menu item, see page.register()
+# Page menu item, see plan/page.py register()
 MENU = "Планирование"
 
 # role -> permissions on SsipPlanning besides "read" (every role can open the page)

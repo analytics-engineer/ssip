@@ -17,7 +17,7 @@ module.exports = (env, argv) => {
       },
     },
     output: {
-      clean: { keep: /^page\.js$/ }, // keep the page bundle built by pageConfig
+      clean: { keep: /^(page|flexrep)\.js$/ }, // keep the page bundle built by pageConfig
       filename: isProd ? undefined : "[name].[contenthash].js",
       chunkFilename: "[name].[contenthash].js",
       path: path.resolve(__dirname, "dist"),
@@ -67,11 +67,12 @@ module.exports = (env, argv) => {
     ],
   };
 
-  // 2) Standalone bundle for the /planning/ page: plain script with its own React,
-  //    written next to the remote files so Superset serves it from the extension's dist.
+  // 2) Standalone bundles for the pages /planning/ (page.js) and /flexrep/ (flexrep.js): plain
+  //    scripts with their own React, written next to the remote files so Superset serves them
+  //    from the extension's dist. A new page also goes into output.clean.keep above.
   const pageConfig = {
     name: "page",
-    entry: { page: "./src/page/main.tsx" },
+    entry: { page: "./src/planning/main.tsx", flexrep: "./src/flexrep/main.tsx" },
     mode: isProd ? "production" : "development",
     devtool: false,
     output: {
